@@ -1,7 +1,7 @@
 name: opennotes
 description: Open-source native cross-platform notes app for Android, Windows, and Linux.
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.1+2
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -17,7 +17,7 @@ dependencies:
   crypto: ^3.0.5
   image_picker: ^1.1.2
   path_provider: ^2.1.4
-  record: ^5.1.2
+  record: ^7.0.0
   audioplayers: ^6.1.0
   speech_to_text: ^7.0.0
 

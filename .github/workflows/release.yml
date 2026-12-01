@@ -68,7 +68,7 @@ jobs:
           OAUTH_SEC: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
           flutter create . --platforms=linux --org org.opennotes --project-name opennotes
           flutter pub get
           flutter build linux --release --dart-define=GOOGLE_OAUTH_CLIENT_ID="$OAUTH_ID" --dart-define=GOOGLE_OAUTH_CLIENT_SECRET="$OAUTH_SEC"
