@@ -1,0 +1,78 @@
+name: Build OpenNotes (Flutter Native)
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Generate Android project and build APK
+        env:
+          OAUTH_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          OAUTH_SEC: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+        run: |
+          flutter create . --platforms=android --org org.opennotes --project-name opennotes
+          python3 scripts/patch_android.py
+          flutter pub get
+          flutter build apk --release --dart-define=GOOGLE_OAUTH_CLIENT_ID="$OAUTH_ID" --dart-define=GOOGLE_OAUTH_CLIENT_SECRET="$OAUTH_SEC"
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenNotes-Android-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - env:
+          OAUTH_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          OAUTH_SEC: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+          CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
+        run: |
+          flutter create . --platforms=windows --org org.opennotes --project-name opennotes
+          $cm = Get-Content windows\CMakeLists.txt -Raw
+          Set-Content windows\CMakeLists.txt ("add_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)`n" + $cm)
+          flutter pub get
+          flutter build windows --release --dart-define=GOOGLE_OAUTH_CLIENT_ID="$env:OAUTH_ID" --dart-define=GOOGLE_OAUTH_CLIENT_SECRET="$env:OAUTH_SEC"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenNotes-Windows
+          path: build/windows/x64/runner/Release/
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - env:
+          OAUTH_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          OAUTH_SEC: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+          flutter create . --platforms=linux --org org.opennotes --project-name opennotes
+          flutter pub get
+          flutter build linux --release --dart-define=GOOGLE_OAUTH_CLIENT_ID="$OAUTH_ID" --dart-define=GOOGLE_OAUTH_CLIENT_SECRET="$OAUTH_SEC"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenNotes-Linux
+          path: build/linux/x64/release/bundle/
