@@ -1,5 +1,7 @@
+import 'dart:io';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'browser_oauth.dart';
 import 'glass_surface.dart';
@@ -188,7 +190,7 @@ class NoteItem {
 
 class NotesStore extends ChangeNotifier {
   List<NoteItem> notes = [];
-  List<String> labels = ['Personal', 'Work', 'Ideas'];
+  List<String> labels = [];
 
   // Display & Keep settings
   bool isGridView = true;
@@ -241,12 +243,18 @@ class NotesStore extends ChangeNotifier {
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
-    final rawNotes = p.getString('opennotes_items');
+    String? rawNotes;
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final dbFile = File('${dir.path}/opennotes_db.json');
+      if (dbFile.existsSync()) rawNotes = dbFile.readAsStringSync();
+    } catch (_) {}
+    rawNotes ??= p.getString('opennotes_items');
     if (rawNotes != null && rawNotes.isNotEmpty) {
       final decoded = jsonDecode(rawNotes) as List;
       notes = decoded.map((e) => NoteItem.fromJson(Map<String, dynamic>.from(e))).toList();
     }
-    labels = p.getStringList('opennotes_labels') ?? ['Personal', 'Work', 'Ideas'];
+    labels = p.getStringList('opennotes_labels') ?? [];
     isGridView = p.getBool('isGridView') ?? true;
     sortBy = p.getString('sortBy') ?? 'custom';
     addNewItemsToBottom = p.getBool('addNewItemsToBottom') ?? true;
@@ -291,7 +299,12 @@ class NotesStore extends ChangeNotifier {
 
   Future<void> save() async {
     final p = await SharedPreferences.getInstance();
-    await p.setString('opennotes_items', jsonEncode(notes.map((n) => n.toJson()).toList()));
+    final encoded = jsonEncode(notes.map((n) => n.toJson()).toList());
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      File('${dir.path}/opennotes_db.json').writeAsStringSync(encoded);
+    } catch (_) {}
+    await p.setString('opennotes_items', encoded);
     await p.setStringList('opennotes_labels', labels);
     await p.setBool('isGridView', isGridView);
     await p.setString('sortBy', sortBy);

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -125,6 +126,26 @@ class _VoiceRecordDialogState extends State<VoiceRecordDialog> with SingleTicker
   }
 }
 
+
+const MethodChannel _voiceChannel = MethodChannel('org.opennotes/voice');
+
+class _NoteSnap {
+  final String title;
+  final String body;
+  final List<ChecklistItem> checklist;
+  final List<String> images;
+  final List<DoodleStroke> strokes;
+  final String? audioPath;
+  _NoteSnap({
+    required this.title,
+    required this.body,
+    required this.checklist,
+    required this.images,
+    required this.strokes,
+    required this.audioPath,
+  });
+}
+
 class NoteEditorScreen extends StatefulWidget {
   final NoteItem note;
   final NotesStore store;
@@ -149,14 +170,15 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   late NoteItem _note;
   late TextEditingController _titleCtrl;
   late TextEditingController _bodyCtrl;
-  final List<String> _undoStack = [];
-  final List<String> _redoStack = [];
+  final List<_NoteSnap> _undoStack = [];
+  final List<_NoteSnap> _redoStack = [];
   bool _showFormatBar = false;
   bool _drawMode = false;
   bool _findMode = false;
   String _findQuery = '';
+  String _brushTool = 'pen'; // 'pen', 'marker', 'highlighter', 'eraser'
   Color _brushColor = const Color(0xFFF0BD68);
-  double _brushWidth = 5.0;
+  double _brushWidth = 4.5;
   double _brushOpacity = 1.0;
   List<Offset> _activeStroke = [];
 
@@ -166,7 +188,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     _note = widget.note;
     _titleCtrl = TextEditingController(text: _note.title);
     _bodyCtrl = TextEditingController(text: _note.body);
-    _undoStack.add(_note.body);
+    _recordSnap();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (widget.openDrawingOnStart) setState(() => _drawMode = true);
@@ -191,25 +213,39 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     }
   }
 
-  void _pushUndo(String val) {
-    if (_undoStack.isEmpty || _undoStack.last != val) {
-      _undoStack.add(val);
-      _redoStack.clear();
-      if (_undoStack.length > 40) _undoStack.removeAt(0);
-    }
+  _NoteSnap _captureSnap() => _NoteSnap(
+    title: _titleCtrl.text,
+    body: _bodyCtrl.text,
+    checklist: _note.checklist.map((c) => ChecklistItem(id: c.id, text: c.text, checked: c.checked)).toList(),
+    images: List<String>.from(_note.imagePaths),
+    strokes: List<DoodleStroke>.from(_note.doodleStrokes),
+    audioPath: _note.audioPath,
+  );
+
+  void _applySnap(_NoteSnap s) {
+    _titleCtrl.text = s.title;
+    _bodyCtrl.text = s.body;
+    _bodyCtrl.selection = TextSelection.collapsed(offset: _bodyCtrl.text.length);
+    _note.title = s.title;
+    _note.body = s.body;
+    _note.checklist = s.checklist.map((c) => ChecklistItem(id: c.id, text: c.text, checked: c.checked)).toList();
+    _note.imagePaths = List<String>.from(s.images);
+    _note.doodleStrokes = List<DoodleStroke>.from(s.strokes);
+    _note.audioPath = s.audioPath;
+    _saveNote();
+  }
+
+  void _recordSnap() {
+    _undoStack.add(_captureSnap());
+    _redoStack.clear();
+    if (_undoStack.length > 50) _undoStack.removeAt(0);
   }
 
   void _undo() {
-    if (_drawMode && _note.doodleStrokes.isNotEmpty) {
-      setState(() => _note.doodleStrokes.removeLast());
-      return;
-    }
     if (_undoStack.length > 1) {
       final cur = _undoStack.removeLast();
       _redoStack.add(cur);
-      _bodyCtrl.text = _undoStack.last;
-      _bodyCtrl.selection = TextSelection.collapsed(offset: _bodyCtrl.text.length);
-      setState(() {});
+      setState(() => _applySnap(_undoStack.last));
     }
   }
 
@@ -217,9 +253,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     if (_redoStack.isNotEmpty) {
       final next = _redoStack.removeLast();
       _undoStack.add(next);
-      _bodyCtrl.text = next;
-      _bodyCtrl.selection = TextSelection.collapsed(offset: _bodyCtrl.text.length);
-      setState(() {});
+      setState(() => _applySnap(next));
     }
   }
 
@@ -228,12 +262,27 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
       final f = await ImagePicker().pickImage(source: src, imageQuality: 88);
       if (f != null && mounted) {
         setState(() => _note.imagePaths.add(f.path));
+        _recordSnap();
         _saveNote();
       }
     } catch (_) {}
   }
 
   Future<void> _recordVoice() async {
+    if (Platform.isAndroid) {
+      try {
+        final spoken = await _voiceChannel.invokeMethod<String>('systemMic');
+        if (spoken != null && spoken.trim().isNotEmpty && mounted) {
+          setState(() {
+            _bodyCtrl.text = _bodyCtrl.text.isEmpty ? spoken.trim() : '${_bodyCtrl.text}\n${spoken.trim()}';
+          });
+          _recordSnap();
+          _saveNote();
+          return;
+        }
+      } catch (_) {}
+    }
+    if (!mounted) return;
     final res = await showDialog<({String? path, int duration, String transcript})>(
       context: context,
       barrierDismissible: false,
@@ -247,9 +296,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
         }
         if (res.transcript.isNotEmpty) {
           _bodyCtrl.text = _bodyCtrl.text.isEmpty ? res.transcript : '${_bodyCtrl.text}\n${res.transcript}';
-          _pushUndo(_bodyCtrl.text);
         }
       });
+      _recordSnap();
       _saveNote();
     }
   }
@@ -446,27 +495,64 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   }
 
   void _openLabelsDialog() {
+    final addCtrl = TextEditingController();
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (_, setDlg) => AlertDialog(
           title: const Text('Labels'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final lbl in widget.store.labels)
-                CheckboxListTile(
-                  value: _note.labels.contains(lbl),
-                  title: Text(lbl),
-                  onChanged: (v) {
-                    setState(() {
-                      if (v == true) { _note.labels.add(lbl); } else { _note.labels.remove(lbl); }
-                    });
-                    setDlg(() {});
-                    _saveNote();
-                  },
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: TextField(controller: addCtrl, decoration: const InputDecoration(hintText: 'New label...', isDense: true))),
+                    IconButton(
+                      icon: const Icon(Icons.add_circle),
+                      onPressed: () {
+                        final t = addCtrl.text.trim();
+                        if (t.isNotEmpty && !widget.store.labels.contains(t)) {
+                          widget.store.labels.add(t);
+                          _note.labels.add(t);
+                          addCtrl.clear();
+                          widget.store.save();
+                          setState(() {});
+                          setDlg(() {});
+                        }
+                      },
+                    ),
+                  ],
                 ),
-            ],
+                const SizedBox(height: 8),
+                for (final lbl in List<String>.from(widget.store.labels))
+                  Row(
+                    children: [
+                      Checkbox(
+                        value: _note.labels.contains(lbl),
+                        onChanged: (v) {
+                          setState(() {
+                            if (v == true) { _note.labels.add(lbl); } else { _note.labels.remove(lbl); }
+                          });
+                          setDlg(() {});
+                          _saveNote();
+                        },
+                      ),
+                      Expanded(child: Text(lbl)),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, size: 18),
+                        onPressed: () {
+                          widget.store.labels.remove(lbl);
+                          _note.labels.remove(lbl);
+                          widget.store.save();
+                          setState(() {});
+                          setDlg(() {});
+                        },
+                      ),
+                    ],
+                  ),
+              ],
+            ),
           ),
           actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done'))],
         ),
@@ -542,12 +628,15 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                   ),
                 ),
               Expanded(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ListView(
-                      padding: const EdgeInsets.fromLTRB(18, 6, 18, 28),
-                      children: [
+                child: SingleChildScrollView(
+                  physics: _drawMode ? const NeverScrollableScrollPhysics() : const AlwaysScrollableScrollPhysics(),
+                  child: Stack(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 6, 18, 120),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
                         if (_note.imagePaths.isNotEmpty) ...[
                           for (final img in _note.imagePaths)
                             if (File(img).existsSync())
@@ -624,7 +713,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                             minLines: 8,
                             style: bodyStyle,
                             decoration: const InputDecoration(hintText: 'Note', border: InputBorder.none),
-                            onChanged: (v) { _pushUndo(v); _saveNote(); },
+                            onChanged: (v) { _recordSnap(); _saveNote(); },
                           ),
                         if (_findQuery.isNotEmpty && _bodyCtrl.text.toLowerCase().contains(_findQuery.toLowerCase()))
                           Padding(
@@ -652,56 +741,112 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                             ],
                           ),
                         ],
-                      ],
-                    ),
-                    // Interactive Doodle Layer directly over text!
-                    if (_note.doodleOverText || _drawMode)
-                      Positioned.fill(
-                        child: IgnorePointer(
-                          ignoring: !_drawMode,
-                          child: GestureDetector(
-                            onPanStart: (d) => setState(() => _activeStroke = [d.localPosition]),
-                            onPanUpdate: (d) => setState(() => _activeStroke.add(d.localPosition)),
-                            onPanEnd: (_) {
-                              if (_activeStroke.length > 1) {
-                                setState(() {
-                                  _note.doodleStrokes.add(DoodleStroke(points: List.from(_activeStroke), colorValue: _brushColor.value, width: _brushWidth, opacity: _brushOpacity));
-                                  _activeStroke = [];
-                                });
-                                _saveNote();
-                              }
-                            },
-                            child: CustomPaint(
-                              painter: DoodleCanvasPainter([
-                                ..._note.doodleStrokes,
-                                if (_activeStroke.length > 1)
-                                  DoodleStroke(points: _activeStroke, colorValue: _brushColor.value, width: _brushWidth, opacity: _brushOpacity),
-                              ]),
+                          ],
+                        ),
+                      ),
+                      if (_note.doodleOverText || _drawMode)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            ignoring: !_drawMode,
+                            child: GestureDetector(
+                              onPanStart: (d) {
+                                if (_brushTool == 'eraser') {
+                                  setState(() {
+                                    _note.doodleStrokes.removeWhere((s) => s.points.any((pt) => (pt - d.localPosition).distance < 22));
+                                  });
+                                } else {
+                                  setState(() => _activeStroke = [d.localPosition]);
+                                }
+                              },
+                              onPanUpdate: (d) {
+                                if (_brushTool == 'eraser') {
+                                  setState(() {
+                                    _note.doodleStrokes.removeWhere((s) => s.points.any((pt) => (pt - d.localPosition).distance < 22));
+                                  });
+                                } else {
+                                  setState(() => _activeStroke.add(d.localPosition));
+                                }
+                              },
+                              onPanEnd: (_) {
+                                if (_brushTool == 'eraser') {
+                                  _recordSnap();
+                                  _saveNote();
+                                } else if (_activeStroke.length > 1) {
+                                  setState(() {
+                                    _note.doodleStrokes.add(DoodleStroke(
+                                      points: List.from(_activeStroke),
+                                      colorValue: _brushColor.value,
+                                      width: _brushWidth,
+                                      opacity: _brushOpacity,
+                                    ));
+                                    _activeStroke = [];
+                                  });
+                                  _recordSnap();
+                                  _saveNote();
+                                }
+                              },
+                              child: CustomPaint(
+                                painter: DoodleCanvasPainter([
+                                  ..._note.doodleStrokes,
+                                  if (_activeStroke.length > 1)
+                                    DoodleStroke(points: _activeStroke, colorValue: _brushColor.value, width: _brushWidth, opacity: _brushOpacity),
+                                ]),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
               if (_drawMode)
                 Container(
                   color: cs.surfaceContainer,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Row(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      for (final c in const [Color(0xFFF0BD68), Colors.white, Color(0xFFEF4444), Color(0xFF60A5FA), Color(0xFF34D399), Color(0xFFF472B6)])
-                        GestureDetector(
-                          onTap: () => setState(() => _brushColor = c),
-                          child: Container(
-                            margin: const EdgeInsets.only(right: 8),
-                            width: 24,
-                            height: 24,
-                            decoration: BoxDecoration(color: c, shape: BoxShape.circle, border: Border.all(color: _brushColor == c ? cs.primary : Colors.black26, width: 2)),
-                          ),
-                        ),
-                      Expanded(child: Slider(value: _brushWidth, min: 2, max: 18, onChanged: (v) => setState(() => _brushWidth = v))),
-                      FilledButton.tonal(onPressed: () => setState(() => _drawMode = false), child: const Text('Done')),
+                      Row(
+                        children: [
+                          for (final t in [
+                            (id: 'pen', label: 'Pen', w: 3.5, op: 1.0),
+                            (id: 'marker', label: 'Marker', w: 9.0, op: 0.92),
+                            (id: 'highlighter', label: 'Highlight', w: 18.0, op: 0.36),
+                            (id: 'eraser', label: 'Eraser', w: 18.0, op: 1.0),
+                          ])
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: ChoiceChip(
+                                label: Text(t.label, style: const TextStyle(fontSize: 12)),
+                                selected: _brushTool == t.id,
+                                onSelected: (_) => setState(() {
+                                  _brushTool = t.id;
+                                  _brushWidth = t.w;
+                                  _brushOpacity = t.op;
+                                }),
+                              ),
+                            ),
+                          const Spacer(),
+                          FilledButton.tonal(onPressed: () => setState(() => _drawMode = false), child: const Text('Done')),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          for (final c in const [Color(0xFFF0BD68), Colors.white, Color(0xFFEF4444), Color(0xFF60A5FA), Color(0xFF34D399), Color(0xFFF472B6), Color(0xFFA78BFA), Colors.black])
+                            GestureDetector(
+                              onTap: () => setState(() { _brushColor = c; if (_brushTool == 'eraser') _brushTool = 'pen'; }),
+                              child: Container(
+                                margin: const EdgeInsets.only(right: 7),
+                                width: 22,
+                                height: 22,
+                                decoration: BoxDecoration(color: c, shape: BoxShape.circle, border: Border.all(color: _brushColor == c ? cs.primary : Colors.grey, width: 2)),
+                              ),
+                            ),
+                          Expanded(child: Slider(value: _brushWidth.clamp(2, 26), min: 2, max: 26, onChanged: (v) => setState(() => _brushWidth = v))),
+                          SizedBox(width: 80, child: Slider(value: _brushOpacity.clamp(0.15, 1.0), min: 0.15, max: 1.0, onChanged: (v) => setState(() => _brushOpacity = v))),
+                        ],
+                      ),
                     ],
                   ),
                 ),

@@ -166,7 +166,7 @@ class _SquigglyAudioPlayerState extends State<SquigglyAudioPlayer> with SingleTi
   void initState() {
     super.initState();
     _total = Duration(seconds: widget.durationSec);
-    _waveCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100));
+    _waveCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2800));
     _player.onDurationChanged.listen((d) {
       if (mounted && d.inMilliseconds > 0) setState(() => _total = d);
     });
@@ -258,7 +258,7 @@ class _SquigglyAudioPlayerState extends State<SquigglyAudioPlayer> with SingleTi
                 builder: (_, __) => CustomPaint(
                   painter: _SquigglyBarPainter(
                     progress: _progress,
-                    phase: _waveCtrl.value * math.pi * 2,
+                    phase: ((_waveCtrl.value * 12).floor() / 12.0) * math.pi * 2,
                     active: _playing,
                     activeColor: cs.primary,
                     trackColor: cs.onSurfaceVariant.withValues(alpha: 0.35),

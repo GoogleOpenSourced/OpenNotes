@@ -20,14 +20,59 @@ open(manifest, "w", encoding="utf-8").write(s)
 
 kt_code = """package org.opennotes.opennotes
 
+import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import androidx.activity.enableEdgeToEdge
 import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {
+    private var voiceCallback: MethodChannel.Result? = null
+    private val reqVoice = 9142
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "org.opennotes/voice")
+            .setMethodCallHandler { call, res ->
+                if (call.method == "systemMic") {
+                    voiceCallback = res
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your note")
+                    }
+                    try {
+                        startActivityForResult(intent, reqVoice)
+                    } catch (e: Exception) {
+                        voiceCallback = null
+                        res.error("NO_MIC", e.message, null)
+                    }
+                } else {
+                    res.notImplemented()
+                }
+            }
+    }
+
+    @Deprecated("Legacy activity result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == reqVoice && voiceCallback != null) {
+            val cb = voiceCallback
+            voiceCallback = null
+            if (resultCode == Activity.RESULT_OK) {
+                val list = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                cb?.success(list?.firstOrNull() ?: "")
+            } else {
+                cb?.success("")
+            }
+        }
     }
 }
 """
